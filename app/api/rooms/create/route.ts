@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { generateRoomCode } from "@/lib/room-code";
 
 export async function POST(req: NextRequest) {
@@ -23,10 +24,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const admin = createAdminClient();
+
+    // Ensure user exists in public.users (upsert to be safe)
+    const username = user.user_metadata?.username ?? `user_${user.id.slice(0, 8)}`;
+    await admin
+      .from("users")
+      .upsert({ id: user.id, username }, { onConflict: "id" });
+
     // Generate unique room code (retry up to 10 times)
     let code = generateRoomCode();
     for (let i = 0; i < 10; i++) {
-      const { data: existing } = await supabase
+      const { data: existing } = await admin
         .from("rooms")
         .select("id")
         .eq("code", code)
@@ -36,7 +45,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Create room
-    const { data: room, error: roomErr } = await supabase
+    const { data: room, error: roomErr } = await admin
       .from("rooms")
       .insert({
         name: name.trim(),
@@ -54,7 +63,7 @@ export async function POST(req: NextRequest) {
     }
 
     // Add creator as first member
-    await supabase
+    await admin
       .from("room_members")
       .upsert(
         { room_id: room.id, user_id: user.id },

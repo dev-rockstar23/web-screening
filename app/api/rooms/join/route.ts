@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 export async function POST(req: NextRequest) {
   try {
@@ -19,10 +20,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Room code required" }, { status: 400 });
     }
 
+    const admin = createAdminClient();
+
+    // Ensure user exists in public.users before any FK operation
+    const username = user.user_metadata?.username ?? `user_${user.id.slice(0, 8)}`;
+    await admin
+      .from("users")
+      .upsert({ id: user.id, username }, { onConflict: "id" });
+
     const normalizedCode = code.trim().toUpperCase();
 
     // Look up room by code
-    const { data: room, error: roomErr } = await supabase
+    const { data: room, error: roomErr } = await admin
       .from("rooms")
       .select("*")
       .eq("code", normalizedCode)
@@ -35,8 +44,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Upsert member (safe to call multiple times)
-    await supabase
+    // Upsert member
+    await admin
       .from("room_members")
       .upsert(
         { room_id: room.id, user_id: user.id },

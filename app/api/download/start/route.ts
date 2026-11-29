@@ -29,6 +29,12 @@ export async function POST(req: NextRequest) {
 
     const admin = createAdminClient();
 
+    // Ensure user exists in public.users before FK insert
+    const username = user.user_metadata?.username ?? `user_${user.id.slice(0, 8)}`;
+    await admin
+      .from("users")
+      .upsert({ id: user.id, username }, { onConflict: "id" });
+
     // Create video record
     const { data: video, error: vErr } = await admin
       .from("videos")
