@@ -37,6 +37,11 @@ SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "")
 
+if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+    raise RuntimeError(
+        "Missing required env vars: SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"
+    )
+
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
 
 # ── FastAPI app ────────────────────────────────────────────────────────────
