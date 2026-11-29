@@ -177,7 +177,7 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
                     pass
 
         ydl_opts = {
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "format": "best[ext=mp4]/best[ext=webm]/best",
             "outtmpl": os.path.join(tmp_dir, "%(id)s.%(ext)s"),
             "writesubtitles": True,
             "writeautomaticsub": True,
