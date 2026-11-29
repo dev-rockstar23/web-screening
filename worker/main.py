@@ -8,6 +8,7 @@ Environment variables required:
   SUPABASE_URL        - Your Supabase project URL
   SUPABASE_SERVICE_KEY - Supabase service role key (not anon key)
   WORKER_SECRET       - Shared secret with the Next.js frontend
+  YT_COOKIES          - (optional) YouTube cookies.txt content as a string
 """
 
 import os
@@ -18,7 +19,7 @@ import logging
 import threading
 from typing import Optional
 
-from fastapi import FastAPI, BackgroundTasks, HTTPException, Header, Request
+from fastapi import FastAPI, BackgroundTasks, HTTPException, Header, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
@@ -32,17 +33,27 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("cinesync-worker")
 
-# ── Supabase config ────────────────────────────────────────────────────────
+# ── Config ────────────────────────────────────────────────────────────────
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "")
+YT_COOKIES = os.environ.get("YT_COOKIES", "")  # cookies.txt content as env var
 
 logger.info(f"SUPABASE_URL set: {bool(SUPABASE_URL)}")
-logger.info(f"SUPABASE_SERVICE_KEY set: {bool(SUPABASE_SERVICE_KEY)}")
 logger.info(f"SUPABASE_SERVICE_KEY prefix: {SUPABASE_SERVICE_KEY[:20] if SUPABASE_SERVICE_KEY else 'EMPTY'}")
 logger.info(f"WORKER_SECRET set: {bool(WORKER_SECRET)}")
+logger.info(f"YT_COOKIES set: {bool(YT_COOKIES)}")
 
-# Lazy Supabase client — created on first use to avoid startup crash
+# ── Cookies file path ─────────────────────────────────────────────────────
+COOKIES_FILE = "/tmp/yt_cookies.txt"
+
+# Write cookies from env var to file on startup
+if YT_COOKIES:
+    with open(COOKIES_FILE, "w") as f:
+        f.write(YT_COOKIES)
+    logger.info("Wrote YouTube cookies from env var to file")
+
+# ── Supabase lazy client ──────────────────────────────────────────────────
 _supabase_client: Optional[Client] = None
 
 def get_supabase() -> Client:
@@ -63,24 +74,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── In-memory job lock (prevent duplicate downloads) ───────────────────────
+# ── In-memory job lock ────────────────────────────────────────────────────
 _active_jobs: set = set()
 _lock = threading.Lock()
 
 
-# ── Request / Response models ──────────────────────────────────────────────
+# ── Models ────────────────────────────────────────────────────────────────
 class JobRequest(BaseModel):
     video_url: str
     video_id: str
     job_id: str
-
 
 class JobResponse(BaseModel):
     job_id: str
     status: str
 
 
-# ── Auth helper ────────────────────────────────────────────────────────────
+# ── Auth ──────────────────────────────────────────────────────────────────
 def verify_secret(authorization: Optional[str]) -> None:
     if not WORKER_SECRET:
         raise HTTPException(status_code=503, detail="Worker secret not configured")
@@ -88,7 +98,7 @@ def verify_secret(authorization: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
-# ── Health check ────────────────────────────────────────────────────────────
+# ── Health ────────────────────────────────────────────────────────────────
 @app.get("/health")
 def health():
     return {
@@ -96,11 +106,26 @@ def health():
         "worker": "cinesync-worker",
         "supabase_url_set": bool(SUPABASE_URL),
         "supabase_key_set": bool(SUPABASE_SERVICE_KEY),
-        "supabase_key_prefix": SUPABASE_SERVICE_KEY[:15] if SUPABASE_SERVICE_KEY else "EMPTY",
+        "cookies_set": bool(YT_COOKIES) or os.path.exists(COOKIES_FILE),
     }
 
 
-# ── Create job endpoint ─────────────────────────────────────────────────────
+# ── Upload cookies endpoint ───────────────────────────────────────────────
+@app.post("/cookies")
+async def upload_cookies(
+    file: UploadFile = File(...),
+    authorization: Optional[str] = Header(None),
+):
+    """Upload a cookies.txt file to enable YouTube downloads."""
+    verify_secret(authorization)
+    content = await file.read()
+    with open(COOKIES_FILE, "wb") as f:
+        f.write(content)
+    logger.info(f"Cookies file uploaded: {len(content)} bytes")
+    return {"status": "ok", "message": "Cookies saved", "size": len(content)}
+
+
+# ── Create job ────────────────────────────────────────────────────────────
 @app.post("/jobs", response_model=JobResponse)
 async def create_job(
     req: JobRequest,
@@ -114,42 +139,32 @@ async def create_job(
             return JobResponse(job_id=req.job_id, status="already_running")
         _active_jobs.add(req.job_id)
 
-    background_tasks.add_task(
-        process_download, req.video_url, req.video_id, req.job_id
-    )
+    background_tasks.add_task(process_download, req.video_url, req.video_id, req.job_id)
     return JobResponse(job_id=req.job_id, status="started")
 
 
-# ── Get job status endpoint ─────────────────────────────────────────────────
+# ── Get job status ────────────────────────────────────────────────────────
 @app.get("/jobs/{job_id}")
-def get_job(
-    job_id: str,
-    authorization: Optional[str] = Header(None),
-):
+def get_job(job_id: str, authorization: Optional[str] = Header(None)):
     verify_secret(authorization)
     result = (
         get_supabase().table("download_jobs")
-        .select("*")
-        .eq("id", job_id)
-        .single()
-        .execute()
+        .select("*").eq("id", job_id).single().execute()
     )
     if not result.data:
         raise HTTPException(status_code=404, detail="Job not found")
     return result.data
 
 
-# ── Core download task ──────────────────────────────────────────────────────
+# ── Download task ─────────────────────────────────────────────────────────
 def process_download(video_url: str, video_id: str, job_id: str) -> None:
     tmp_dir = tempfile.mkdtemp(prefix="cinesync_")
     logger.info(f"[{job_id}] Starting download: {video_url}")
 
     try:
-        # ── 1. Mark as downloading ───────────────────────────────────────
         _update_job(job_id, status="downloading", progress=5)
         _update_video(video_id, status="downloading")
 
-        # ── 2. yt-dlp download ───────────────────────────────────────────
         info: dict = {}
 
         def progress_hook(d: dict) -> None:
@@ -173,14 +188,20 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
-            # Avoid geo-blocks where possible
             "geo_bypass": True,
         }
+
+        # Add cookies if available
+        if os.path.exists(COOKIES_FILE) and os.path.getsize(COOKIES_FILE) > 0:
+            ydl_opts["cookiefile"] = COOKIES_FILE
+            logger.info(f"[{job_id}] Using cookies file for download")
+        else:
+            logger.warning(f"[{job_id}] No cookies file — YouTube may block download")
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(video_url, download=True) or {}
 
-        # ── 3. Find downloaded video file ────────────────────────────────
+        # Find video file
         video_files = (
             glob.glob(os.path.join(tmp_dir, "*.mp4"))
             + glob.glob(os.path.join(tmp_dir, "*.mkv"))
@@ -190,73 +211,51 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
             raise RuntimeError("yt-dlp finished but no video file was found")
 
         video_file = video_files[0]
-        logger.info(f"[{job_id}] Downloaded file: {os.path.basename(video_file)}")
+        logger.info(f"[{job_id}] Downloaded: {os.path.basename(video_file)}")
 
-        # ── 4. Upload video to Supabase Storage ──────────────────────────
+        # Upload video
         _update_job(job_id, progress=91)
         storage_path = f"videos/{video_id}/video.mp4"
-
         with open(video_file, "rb") as f:
             get_supabase().storage.from_("videos").upload(
-                storage_path,
-                f,
+                storage_path, f,
                 file_options={"content-type": "video/mp4", "upsert": "true"},
             )
-        logger.info(f"[{job_id}] Uploaded video to storage: {storage_path}")
 
         _update_job(job_id, progress=94)
 
-        # ── 5. Upload subtitle (.vtt) files ──────────────────────────────
+        # Upload subtitles
         subtitles = []
-        vtt_files = glob.glob(os.path.join(tmp_dir, "*.vtt"))
-
-        for vtt_file in vtt_files:
+        for vtt_file in glob.glob(os.path.join(tmp_dir, "*.vtt")):
             fname = os.path.basename(vtt_file)
-            # Filename pattern: <videoid>.<lang>.vtt  or  <videoid>.vtt
             parts = fname.rsplit(".", 2)
             lang = parts[1] if len(parts) >= 3 else "und"
-
-            # Skip auto-generated duplicates if manual sub present
             if lang.endswith("-orig"):
                 continue
-
             sub_path = f"videos/{video_id}/subs/{lang}.vtt"
             with open(vtt_file, "rb") as f:
                 get_supabase().storage.from_("videos").upload(
-                    sub_path,
-                    f,
+                    sub_path, f,
                     file_options={"content-type": "text/vtt", "upsert": "true"},
                 )
-            subtitles.append(
-                {
-                    "lang": lang,
-                    "label": _lang_label(lang),
-                    "path": sub_path,
-                }
-            )
+            subtitles.append({"lang": lang, "label": _lang_label(lang), "path": sub_path})
 
         logger.info(f"[{job_id}] Uploaded {len(subtitles)} subtitle tracks")
         _update_job(job_id, progress=98)
 
-        # ── 6. Update video record as ready ─────────────────────────────
-        title = str(info.get("title") or "Untitled Video")
-        duration = int(info.get("duration") or 0)
-        thumbnail = str(info.get("thumbnail") or "")
-
-        get_supabase().table("videos").update(
-            {
-                "status": "ready",
-                "title": title,
-                "storage_path": storage_path,
-                "duration": duration,
-                "thumbnail_url": thumbnail,
-                "subtitles": subtitles,
-                "error_msg": None,
-            }
-        ).eq("id", video_id).execute()
+        # Mark ready
+        get_supabase().table("videos").update({
+            "status": "ready",
+            "title": str(info.get("title") or "Untitled Video"),
+            "storage_path": storage_path,
+            "duration": int(info.get("duration") or 0),
+            "thumbnail_url": str(info.get("thumbnail") or ""),
+            "subtitles": subtitles,
+            "error_msg": None,
+        }).eq("id", video_id).execute()
 
         _update_job(job_id, status="completed", progress=100)
-        logger.info(f"[{job_id}] Done — '{title}'")
+        logger.info(f"[{job_id}] Done — '{info.get('title')}'")
 
     except Exception as exc:
         error_msg = str(exc)
@@ -270,45 +269,28 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
             _active_jobs.discard(job_id)
 
 
-# ── Helpers ─────────────────────────────────────────────────────────────────
-def _update_job(
-    job_id: str,
-    status: Optional[str] = None,
-    progress: Optional[int] = None,
-    error_msg: Optional[str] = None,
-) -> None:
-    payload: dict = {}
-    if status is not None:
-        payload["status"] = status
-    if progress is not None:
-        payload["progress"] = progress
-    if error_msg is not None:
-        payload["error_msg"] = error_msg
+# ── Helpers ───────────────────────────────────────────────────────────────
+def _update_job(job_id, status=None, progress=None, error_msg=None):
+    payload = {}
+    if status is not None: payload["status"] = status
+    if progress is not None: payload["progress"] = progress
+    if error_msg is not None: payload["error_msg"] = error_msg
     if payload:
         try:
             get_supabase().table("download_jobs").update(payload).eq("id", job_id).execute()
         except Exception as e:
             logger.warning(f"Could not update job {job_id}: {e}")
 
-
-def _update_video(
-    video_id: str,
-    status: Optional[str] = None,
-    error_msg: Optional[str] = None,
-) -> None:
-    payload: dict = {}
-    if status is not None:
-        payload["status"] = status
-    if error_msg is not None:
-        payload["error_msg"] = error_msg
+def _update_video(video_id, status=None, error_msg=None):
+    payload = {}
+    if status is not None: payload["status"] = status
+    if error_msg is not None: payload["error_msg"] = error_msg
     if payload:
         try:
             get_supabase().table("videos").update(payload).eq("id", video_id).execute()
         except Exception as e:
             logger.warning(f"Could not update video {video_id}: {e}")
 
-
-# Map BCP-47 language codes to human-readable labels
 _LANG_MAP = {
     "en": "English", "hi": "Hindi", "fr": "French", "de": "German",
     "es": "Spanish", "pt": "Portuguese", "ja": "Japanese", "ko": "Korean",
@@ -317,7 +299,6 @@ _LANG_MAP = {
     "it": "Italian", "nl": "Dutch", "tr": "Turkish", "pl": "Polish",
     "sv": "Swedish", "und": "Unknown",
 }
-
 
 def _lang_label(lang: str) -> str:
     return _LANG_MAP.get(lang, lang.upper())
