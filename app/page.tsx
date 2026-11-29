@@ -50,7 +50,10 @@ export default function LandingPage() {
       // Sign in anonymously
       const { data: signInData, error: signInError } =
         await supabase.auth.signInAnonymously();
-      if (signInError) throw signInError;
+      if (signInError) {
+        console.error("SignIn error:", signInError);
+        throw new Error(signInError.message);
+      }
 
       const user = signInData.user;
       if (!user) throw new Error("No user returned");
@@ -61,12 +64,27 @@ export default function LandingPage() {
       });
       if (updateError) throw updateError;
 
-      // Upsert into users table
+      // Upsert into users table — if username exists, append random suffix
+      let finalUsername = trimmed;
       const { error: dbError } = await supabase.from("users").upsert(
-        { id: user.id, username: trimmed },
+        { id: user.id, username: finalUsername },
         { onConflict: "id" }
       );
-      if (dbError) throw dbError;
+
+      if (dbError && dbError.code === "23505") {
+        // Username taken — append 4 random digits
+        finalUsername = `${trimmed}${Math.floor(1000 + Math.random() * 9000)}`;
+        const { error: retryError } = await supabase.from("users").upsert(
+          { id: user.id, username: finalUsername },
+          { onConflict: "id" }
+        );
+        if (retryError) throw retryError;
+      } else if (dbError) {
+        throw dbError;
+      }
+
+      // Update metadata with final username
+      await supabase.auth.updateUser({ data: { username: finalUsername } });
 
       router.push("/library");
     } catch (err) {
