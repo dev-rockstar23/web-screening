@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { redirect } from "next/navigation";
 import { LibraryClient } from "./LibraryClient";
 import type { Video } from "@/types/database";
@@ -14,7 +15,9 @@ export default async function LibraryPage() {
     redirect("/");
   }
 
-  const { data: videos } = await supabase
+  // Use admin client to bypass RLS for server-side fetches
+  const admin = createAdminClient();
+  const { data: videos } = await admin
     .from("videos")
     .select("*")
     .order("created_at", { ascending: false });

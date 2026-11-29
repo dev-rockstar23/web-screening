@@ -22,8 +22,8 @@ export default async function RoomPage({ params }: RoomPageProps) {
     redirect("/");
   }
 
-  // Fetch room
-  const { data: room } = await supabase
+  // Use admin client for all DB reads to bypass RLS
+  const { data: room } = await admin
     .from("rooms")
     .select("*")
     .eq("id", roomId)
@@ -33,29 +33,27 @@ export default async function RoomPage({ params }: RoomPageProps) {
     redirect("/rooms");
   }
 
-  // Check membership — if not a member, try to join automatically
-  const { data: membership } = await supabase
-    .from("room_members")
-    .select("*")
-    .eq("room_id", roomId)
-    .eq("user_id", user.id)
-    .single();
+  // Ensure user exists in public.users
+  const username = user.user_metadata.username;
+  await admin
+    .from("users")
+    .upsert({ id: user.id, username }, { onConflict: "id" });
 
-  if (!membership) {
-    // Auto-join the room
-    await supabase.from("room_members").upsert(
+  // Auto-join room if not already a member
+  await admin
+    .from("room_members")
+    .upsert(
       { room_id: roomId, user_id: user.id },
       { onConflict: "room_id,user_id" }
     );
-  }
 
   // Fetch all videos
-  const { data: videos } = await supabase
+  const { data: videos } = await admin
     .from("videos")
     .select("*")
     .order("created_at", { ascending: false });
 
-  // If room has a current video, generate signed URLs
+  // Generate signed URLs for current video
   let initialVideoUrl: string | null = null;
   let initialSubtitles: SubtitleTrack[] = [];
 
@@ -88,7 +86,7 @@ export default async function RoomPage({ params }: RoomPageProps) {
       room={room}
       videos={(videos as Video[]) ?? []}
       userId={user.id}
-      username={user.user_metadata.username}
+      username={username}
       initialVideoUrl={initialVideoUrl}
       initialSubtitles={initialSubtitles}
     />

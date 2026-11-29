@@ -25,7 +25,8 @@ export default async function WatchPage({ params }: WatchPageProps) {
     redirect("/");
   }
 
-  const { data: video } = await supabase
+  // Use admin client to bypass RLS
+  const { data: video } = await admin
     .from("videos")
     .select("*")
     .eq("id", videoId)
@@ -36,7 +37,6 @@ export default async function WatchPage({ params }: WatchPageProps) {
     redirect("/library");
   }
 
-  // Generate signed URL for video
   let videoUrl: string | null = null;
   const signedSubtitles: SubtitleTrack[] = [];
 
@@ -47,7 +47,6 @@ export default async function WatchPage({ params }: WatchPageProps) {
     videoUrl = data?.signedUrl ?? null;
   }
 
-  // Generate signed URLs for subtitles
   if (video.subtitles && Array.isArray(video.subtitles)) {
     for (const sub of video.subtitles as SubtitleTrack[]) {
       const { data } = await admin.storage
@@ -66,29 +65,27 @@ export default async function WatchPage({ params }: WatchPageProps) {
   return (
     <>
       <Navbar />
-      <main className="pt-16 min-h-screen bg-cinema-bg">
-        <div className="max-w-5xl mx-auto px-4 py-6">
-          {/* Back + title */}
+      <main className="pt-14 md:pt-16 pb-bottom-nav md:pb-0 min-h-screen bg-[#0a0a0a]">
+        <div className="max-w-5xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
           <div className="flex items-center gap-3 mb-4">
             <Link
               href="/library"
-              className="p-2 text-cinema-text-dim hover:text-cinema-text-muted transition-colors rounded-lg hover:bg-cinema-card"
+              className="p-2 text-[#6b7280] active:text-[#9ca3af] rounded-lg"
             >
               <ArrowLeft className="w-4 h-4" />
             </Link>
-            <h1 className="text-lg font-semibold text-cinema-text-primary truncate flex-1">
+            <h1 className="text-base sm:text-lg font-semibold text-white truncate flex-1">
               {video.title}
             </h1>
             <Link
               href="/rooms"
-              className="flex items-center gap-2 px-4 py-2 bg-cinema-card border border-cinema-border hover:border-cinema-accent-red/40 text-cinema-text-muted hover:text-cinema-text-primary text-sm rounded-xl transition-all"
+              className="flex items-center gap-1.5 px-3 py-2 bg-[#1a1a1a] border border-[#2a2a2a] text-[#9ca3af] text-xs rounded-xl"
             >
-              <Users className="w-4 h-4" />
-              <span>Watch in a room</span>
+              <Users className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Watch in room</span>
             </Link>
           </div>
 
-          {/* Player */}
           <VideoPlayer
             src={videoUrl}
             title={video.title}
