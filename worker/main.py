@@ -177,7 +177,7 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
                     pass
 
         ydl_opts = {
-            "format": "best",
+            "format": "bestvideo+bestaudio/best/worst",
             "outtmpl": os.path.join(tmp_dir, "%(id)s.%(ext)s"),
             "writesubtitles": True,
             "writeautomaticsub": True,
@@ -189,6 +189,11 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
             "no_warnings": False,
             "noplaylist": True,
             "geo_bypass": True,
+            "extractor_args": {
+                "youtube": {
+                    "player_client": ["tv_embedded", "web_embedded", "web", "mweb"],
+                }
+            },
         }
 
         # Add cookies if available
