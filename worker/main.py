@@ -32,17 +32,26 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("cinesync-worker")
 
-# ── Supabase client ────────────────────────────────────────────────────────
+# ── Supabase config ────────────────────────────────────────────────────────
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_KEY", "")
 WORKER_SECRET = os.environ.get("WORKER_SECRET", "")
 
-if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
-    raise RuntimeError(
-        "Missing required env vars: SUPABASE_URL and SUPABASE_SERVICE_KEY must be set"
-    )
+logger.info(f"SUPABASE_URL set: {bool(SUPABASE_URL)}")
+logger.info(f"SUPABASE_SERVICE_KEY set: {bool(SUPABASE_SERVICE_KEY)}")
+logger.info(f"SUPABASE_SERVICE_KEY prefix: {SUPABASE_SERVICE_KEY[:20] if SUPABASE_SERVICE_KEY else 'EMPTY'}")
+logger.info(f"WORKER_SECRET set: {bool(WORKER_SECRET)}")
 
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+# Lazy Supabase client — created on first use to avoid startup crash
+_supabase_client: Optional[Client] = None
+
+def get_supabase() -> Client:
+    global _supabase_client
+    if _supabase_client is None:
+        if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
+            raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_KEY env vars are required")
+        _supabase_client = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+    return _supabase_client
 
 # ── FastAPI app ────────────────────────────────────────────────────────────
 app = FastAPI(title="CineSync Worker", version="1.0.0")
@@ -82,7 +91,13 @@ def verify_secret(authorization: Optional[str]) -> None:
 # ── Health check ────────────────────────────────────────────────────────────
 @app.get("/health")
 def health():
-    return {"status": "ok", "worker": "cinesync-worker"}
+    return {
+        "status": "ok",
+        "worker": "cinesync-worker",
+        "supabase_url_set": bool(SUPABASE_URL),
+        "supabase_key_set": bool(SUPABASE_SERVICE_KEY),
+        "supabase_key_prefix": SUPABASE_SERVICE_KEY[:15] if SUPABASE_SERVICE_KEY else "EMPTY",
+    }
 
 
 # ── Create job endpoint ─────────────────────────────────────────────────────
@@ -113,7 +128,7 @@ def get_job(
 ):
     verify_secret(authorization)
     result = (
-        supabase.table("download_jobs")
+        get_supabase().table("download_jobs")
         .select("*")
         .eq("id", job_id)
         .single()
@@ -182,7 +197,7 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
         storage_path = f"videos/{video_id}/video.mp4"
 
         with open(video_file, "rb") as f:
-            supabase.storage.from_("videos").upload(
+            get_supabase().storage.from_("videos").upload(
                 storage_path,
                 f,
                 file_options={"content-type": "video/mp4", "upsert": "true"},
@@ -207,7 +222,7 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
 
             sub_path = f"videos/{video_id}/subs/{lang}.vtt"
             with open(vtt_file, "rb") as f:
-                supabase.storage.from_("videos").upload(
+                get_supabase().storage.from_("videos").upload(
                     sub_path,
                     f,
                     file_options={"content-type": "text/vtt", "upsert": "true"},
@@ -228,7 +243,7 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
         duration = int(info.get("duration") or 0)
         thumbnail = str(info.get("thumbnail") or "")
 
-        supabase.table("videos").update(
+        get_supabase().table("videos").update(
             {
                 "status": "ready",
                 "title": title,
@@ -271,7 +286,7 @@ def _update_job(
         payload["error_msg"] = error_msg
     if payload:
         try:
-            supabase.table("download_jobs").update(payload).eq("id", job_id).execute()
+            get_supabase().table("download_jobs").update(payload).eq("id", job_id).execute()
         except Exception as e:
             logger.warning(f"Could not update job {job_id}: {e}")
 
@@ -288,7 +303,7 @@ def _update_video(
         payload["error_msg"] = error_msg
     if payload:
         try:
-            supabase.table("videos").update(payload).eq("id", video_id).execute()
+            get_supabase().table("videos").update(payload).eq("id", video_id).execute()
         except Exception as e:
             logger.warning(f"Could not update video {video_id}: {e}")
 
