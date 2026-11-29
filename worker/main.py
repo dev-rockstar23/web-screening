@@ -177,7 +177,7 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
                     pass
 
         ydl_opts = {
-            "format": "best[ext=mp4]/best[ext=webm]/best",
+            "format": "best",
             "outtmpl": os.path.join(tmp_dir, "%(id)s.%(ext)s"),
             "writesubtitles": True,
             "writeautomaticsub": True,
@@ -185,8 +185,8 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
             "subtitlesformat": "vtt",
             "merge_output_format": "mp4",
             "progress_hooks": [progress_hook],
-            "quiet": True,
-            "no_warnings": True,
+            "quiet": False,
+            "no_warnings": False,
             "noplaylist": True,
             "geo_bypass": True,
         }
@@ -206,11 +206,20 @@ def process_download(video_url: str, video_id: str, job_id: str) -> None:
             glob.glob(os.path.join(tmp_dir, "*.mp4"))
             + glob.glob(os.path.join(tmp_dir, "*.mkv"))
             + glob.glob(os.path.join(tmp_dir, "*.webm"))
+            + glob.glob(os.path.join(tmp_dir, "*.avi"))
+            + glob.glob(os.path.join(tmp_dir, "*.mov"))
         )
         if not video_files:
-            raise RuntimeError("yt-dlp finished but no video file was found")
+            # List what's actually in the dir for debugging
+            all_files = os.listdir(tmp_dir)
+            raise RuntimeError(f"No video file found. Files in dir: {all_files}")
 
         video_file = video_files[0]
+        # Rename to .mp4 for consistent storage
+        if not video_file.endswith(".mp4"):
+            new_path = video_file.rsplit(".", 1)[0] + ".mp4"
+            os.rename(video_file, new_path)
+            video_file = new_path
         logger.info(f"[{job_id}] Downloaded: {os.path.basename(video_file)}")
 
         # Upload video
