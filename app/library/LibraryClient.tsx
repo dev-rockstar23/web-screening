@@ -5,7 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { VideoCard, VideoCardSkeleton } from "@/components/VideoCard";
 import { AddVideoForm } from "@/components/AddVideoForm";
 import type { Video } from "@/types/database";
-import { Library, Info } from "lucide-react";
+import { Library, Info, ChevronDown, ChevronUp } from "lucide-react";
 
 interface LibraryClientProps {
   initialVideos: Video[];
@@ -14,88 +14,52 @@ interface LibraryClientProps {
 
 export function LibraryClient({ initialVideos, username }: LibraryClientProps) {
   const [videos, setVideos] = useState<Video[]>(initialVideos);
-  const [loading, setLoading] = useState(false);
-
-  // Job progress tracking: { [jobId]: progress }
+  const [loading] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(false);
   const [jobProgress, setJobProgress] = useState<Record<string, number>>({});
   const pollingRef = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map());
 
-  // Subscribe to realtime video changes
+  // Realtime video changes
   useEffect(() => {
     const supabase = createClient();
-
     const channel = supabase
       .channel("library-changes")
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "videos" },
-        (payload) => {
-          setVideos((prev) => {
-            const exists = prev.find((v) => v.id === payload.new.id);
-            if (exists) return prev;
-            return [payload.new as Video, ...prev];
-          });
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "videos" },
-        (payload) => {
-          setVideos((prev) =>
-            prev.map((v) =>
-              v.id === payload.new.id ? (payload.new as Video) : v
-            )
-          );
-        }
-      )
-      .on(
-        "postgres_changes",
-        { event: "DELETE", schema: "public", table: "videos" },
-        (payload) => {
-          setVideos((prev) => prev.filter((v) => v.id !== payload.old.id));
-        }
-      )
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "videos" }, (payload) => {
+        setVideos((prev) => {
+          if (prev.find((v) => v.id === payload.new.id)) return prev;
+          return [payload.new as Video, ...prev];
+        });
+      })
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "videos" }, (payload) => {
+        setVideos((prev) => prev.map((v) => v.id === payload.new.id ? payload.new as Video : v));
+      })
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "videos" }, (payload) => {
+        setVideos((prev) => prev.filter((v) => v.id !== payload.old.id));
+      })
       .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
+    return () => { supabase.removeChannel(channel); };
   }, []);
 
   // Poll job progress for downloading videos
   useEffect(() => {
-    const downloadingVideos = videos.filter(
-      (v) => v.status === "downloading" || v.status === "queued"
-    );
+    videos
+      .filter((v) => v.status === "downloading" || v.status === "queued")
+      .forEach((video) => {
+        if (pollingRef.current.has(video.id)) return;
+        const fetchStatus = async () => {
+          try {
+            const supabase = createClient();
+            const { data: job } = await supabase
+              .from("download_jobs").select("*").eq("video_id", video.id)
+              .order("created_at", { ascending: false }).limit(1).single();
+            if (job) setJobProgress((prev) => ({ ...prev, [video.id]: job.progress }));
+          } catch {}
+        };
+        fetchStatus();
+        const interval = setInterval(fetchStatus, 3000);
+        pollingRef.current.set(video.id, interval);
+      });
 
-    // Start polling for each downloading video
-    downloadingVideos.forEach((video) => {
-      if (pollingRef.current.has(video.id)) return;
-
-      const fetchStatus = async () => {
-        try {
-          // Fetch the job for this video
-          const supabase = createClient();
-          const { data: job } = await supabase
-            .from("download_jobs")
-            .select("*")
-            .eq("video_id", video.id)
-            .order("created_at", { ascending: false })
-            .limit(1)
-            .single();
-
-          if (job) {
-            setJobProgress((prev) => ({ ...prev, [video.id]: job.progress }));
-          }
-        } catch {}
-      };
-
-      fetchStatus();
-      const interval = setInterval(fetchStatus, 3000);
-      pollingRef.current.set(video.id, interval);
-    });
-
-    // Stop polling for completed/errored videos
     videos
       .filter((v) => v.status === "ready" || v.status === "error")
       .forEach((video) => {
@@ -103,20 +67,13 @@ export function LibraryClient({ initialVideos, username }: LibraryClientProps) {
         if (interval) {
           clearInterval(interval);
           pollingRef.current.delete(video.id);
-          setJobProgress((prev) => {
-            const next = { ...prev };
-            delete next[video.id];
-            return next;
-          });
+          setJobProgress((prev) => { const n = { ...prev }; delete n[video.id]; return n; });
         }
       });
   }, [videos]);
 
-  // Cleanup polling on unmount
   useEffect(() => {
-    return () => {
-      pollingRef.current.forEach((interval) => clearInterval(interval));
-    };
+    return () => { pollingRef.current.forEach((i) => clearInterval(i)); };
   }, []);
 
   const handleDelete = (videoId: string) => {
@@ -124,56 +81,59 @@ export function LibraryClient({ initialVideos, username }: LibraryClientProps) {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 py-8">
+    <div className="max-w-7xl mx-auto px-3 sm:px-4 py-5 sm:py-8">
       {/* Header */}
-      <div className="mb-8">
-        <div className="flex items-center gap-3 mb-2">
-          <Library className="w-6 h-6 text-cinema-accent-gold" />
-          <h1 className="text-2xl font-bold text-cinema-text-primary">
-            Library
-          </h1>
+      <div className="mb-5">
+        <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center gap-2">
+            <Library className="w-5 h-5 text-[#f5c518]" />
+            <h1 className="text-xl sm:text-2xl font-bold text-white">Library</h1>
+          </div>
+          {/* Mobile: toggle add form */}
+          <button
+            onClick={() => setShowAddForm((v) => !v)}
+            className="md:hidden flex items-center gap-1.5 px-3 py-2 bg-[#e50914] text-white text-sm font-medium rounded-xl active:bg-[#f40612]"
+          >
+            {showAddForm ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            Add Video
+          </button>
         </div>
-        <p className="text-cinema-text-muted">
-          Welcome back, <span className="text-cinema-accent-gold font-medium">{username}</span>!
-          Paste any video URL below to download it.
+        <p className="text-sm text-[#9ca3af]">
+          Hey <span className="text-[#f5c518] font-medium">{username}</span>! Paste a URL to download a video.
         </p>
       </div>
 
-      {/* Add video form */}
-      <div className="mb-8">
-        <AddVideoForm />
+      {/* Add form — always visible on desktop, toggle on mobile */}
+      <div className={`mb-5 ${showAddForm ? "block" : "hidden md:block"}`}>
+        <AddVideoForm onVideoAdded={() => setShowAddForm(false)} />
       </div>
 
       {/* Storage note */}
-      <div className="mb-6 flex items-start gap-2 bg-cinema-surface border border-cinema-border rounded-xl p-4">
-        <Info className="w-4 h-4 text-cinema-accent-gold flex-shrink-0 mt-0.5" />
-        <p className="text-xs text-cinema-text-dim">
-          <strong className="text-cinema-text-muted">Storage note:</strong> Supabase free tier supports files up to 50 MB. For full-length movies, upgrade to Supabase Pro ($25/mo) which allows files up to 5 GB.
+      <div className="mb-5 flex items-start gap-2 bg-[#141414] border border-[#2a2a2a] rounded-xl p-3">
+        <Info className="w-4 h-4 text-[#f5c518] flex-shrink-0 mt-0.5" />
+        <p className="text-xs text-[#6b7280]">
+          Free Supabase tier supports files up to <strong className="text-[#9ca3af]">50 MB</strong>.
+          For full movies upgrade to Supabase Pro (5 GB/file).
         </p>
       </div>
 
-      {/* Video grid */}
+      {/* Grid */}
       {loading ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-          {Array.from({ length: 8 }).map((_, i) => (
-            <VideoCardSkeleton key={i} />
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          {Array.from({ length: 6 }).map((_, i) => <VideoCardSkeleton key={i} />)}
         </div>
       ) : videos.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-20 text-center">
-          <div className="w-20 h-20 rounded-full bg-cinema-card flex items-center justify-center mb-4">
-            <Library className="w-10 h-10 text-cinema-text-dim" />
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <div className="w-16 h-16 rounded-full bg-[#1a1a1a] flex items-center justify-center mb-4">
+            <Library className="w-8 h-8 text-[#6b7280]" />
           </div>
-          <h3 className="text-lg font-medium text-cinema-text-muted mb-2">
-            No videos yet
-          </h3>
-          <p className="text-sm text-cinema-text-dim max-w-xs">
-            Paste a video URL above to get started. Supports YouTube, Telegram,
-            and most video sites.
+          <h3 className="text-base font-medium text-[#9ca3af] mb-2">No videos yet</h3>
+          <p className="text-sm text-[#6b7280] max-w-xs">
+            Tap "Add Video" above and paste a YouTube or any video URL.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
           {videos.map((video) => (
             <VideoCard
               key={video.id}

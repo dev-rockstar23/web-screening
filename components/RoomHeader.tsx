@@ -1,6 +1,6 @@
 "use client";
 
-import { Copy, RefreshCw, Users, ArrowLeft } from "lucide-react";
+import { Copy, RefreshCw, ArrowLeft } from "lucide-react";
 import Link from "next/link";
 import type { Room } from "@/types/database";
 import { useGlobalToast } from "./ToastContainer";
@@ -25,56 +25,44 @@ export function RoomHeader({ room, participantCount, onSyncNow }: RoomHeaderProp
   };
 
   return (
-    <div className="bg-cinema-surface border-b border-cinema-border px-4 py-3 flex items-center gap-3 flex-shrink-0">
+    <div className="bg-[#141414] border-b border-[#2a2a2a] px-3 py-2 flex items-center gap-2 flex-shrink-0 safe-top">
       <Link
         href="/rooms"
-        className="p-1.5 text-cinema-text-dim hover:text-cinema-text-muted transition-colors rounded-lg hover:bg-cinema-card"
+        className="p-2 text-[#6b7280] active:text-[#9ca3af] rounded-lg flex-shrink-0"
       >
         <ArrowLeft className="w-4 h-4" />
       </Link>
 
-      <div className="flex-1 min-w-0">
-        <h1 className="text-cinema-text-primary font-semibold truncate">
-          {room.name}
-        </h1>
-      </div>
+      <h1 className="text-white font-semibold truncate flex-1 text-sm sm:text-base">
+        {room.name}
+      </h1>
 
-      <div className="flex items-center gap-2">
-        {/* Participant count */}
-        <div className="flex items-center gap-1.5 bg-cinema-card border border-cinema-border rounded-lg px-3 py-1.5">
-          <Users className="w-3.5 h-3.5 text-cinema-accent-gold" />
-          <span className="text-xs text-cinema-text-muted font-medium">
-            {participantCount} watching
-          </span>
-        </div>
+      {/* Participant count — always visible */}
+      <span className="text-xs text-[#9ca3af] flex-shrink-0">
+        👥 {participantCount}
+      </span>
 
-        {/* Room code + copy */}
-        <div className="flex items-center gap-1 bg-cinema-card border border-cinema-border rounded-lg px-3 py-1.5">
-          <span className="text-xs text-cinema-text-dim">Code:</span>
-          <span className="text-xs font-mono font-bold text-cinema-accent-gold tracking-widest">
-            {room.code}
-          </span>
-          <button
-            onClick={copyLink}
-            className="ml-1 text-cinema-text-dim hover:text-cinema-text-muted transition-colors"
-            title="Copy invite link"
-          >
-            <Copy className="w-3 h-3" />
-          </button>
-        </div>
+      {/* Room code + copy */}
+      <button
+        onClick={copyLink}
+        className="flex items-center gap-1.5 bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg px-2.5 py-1.5 active:bg-[#2a2a2a] flex-shrink-0"
+      >
+        <span className="text-xs font-mono font-bold text-[#f5c518] tracking-widest">
+          {room.code}
+        </span>
+        <Copy className="w-3 h-3 text-[#6b7280]" />
+      </button>
 
-        {/* Sync Now */}
-        {onSyncNow && (
-          <button
-            onClick={onSyncNow}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-cinema-card border border-cinema-border hover:border-cinema-accent-red/40 text-cinema-text-muted hover:text-cinema-text-primary text-xs rounded-lg transition-all"
-            title="Force sync all participants"
-          >
-            <RefreshCw className="w-3 h-3" />
-            <span className="hidden sm:inline">Sync</span>
-          </button>
-        )}
-      </div>
+      {/* Sync button */}
+      {onSyncNow && (
+        <button
+          onClick={onSyncNow}
+          className="p-2 bg-[#1a1a1a] border border-[#2a2a2a] rounded-lg text-[#9ca3af] active:bg-[#2a2a2a] flex-shrink-0"
+          title="Sync all"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+      )}
     </div>
   );
 }
